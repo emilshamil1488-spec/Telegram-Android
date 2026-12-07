@@ -16,8 +16,7 @@ import android.content.SharedPreferences;
 import android.os.SystemClock;
 import android.text.TextUtils;
 
-import org.telegram.tgnet.TLRPC;
-
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -158,9 +157,12 @@ public final class DarknessConfig {
     public static boolean shouldBlockRequest(Object object) {
         if (object == null) return false;
 
-        if (object instanceof TLRPC.TL_messages_sendMessage
-                || object instanceof TLRPC.TL_messages_sendMedia
-                || object instanceof TLRPC.TL_messages_sendMultiMedia) {
+        String fullName = object.getClass().getName();
+        String simpleName = object.getClass().getSimpleName();
+
+        if (simpleName.contains("sendMessage")
+                || simpleName.contains("sendMedia")
+                || simpleName.contains("sendMultiMedia")) {
             onUserSentMessage();
             return false;
         }
@@ -169,20 +171,23 @@ public final class DarknessConfig {
             return false;
         }
 
-        if (isDontOnlineEnabled() && object instanceof TLRPC.TL_account_updateStatus) {
-            ((TLRPC.TL_account_updateStatus) object).offline = true;
+        if (isDontOnlineEnabled() && fullName.contains("account") && simpleName.contains("updateStatus")) {
+            try {
+                Field offlineField = object.getClass().getField("offline");
+                offlineField.setBoolean(object, true);
+            } catch (Throwable ignored) {
+            }
             return false;
         }
 
-        if (isDontTypingEnabled() && (object instanceof TLRPC.TL_messages_setTyping
-                || object instanceof TLRPC.TL_messages_setEncryptedTyping)) {
+        if (isDontTypingEnabled() && (simpleName.contains("setTyping")
+                || simpleName.contains("setEncryptedTyping"))) {
             return true;
         }
 
-        if (isDontReadEnabled() && (object instanceof TLRPC.TL_messages_readHistory
-                || object instanceof TLRPC.TL_channels_readHistory
-                || object instanceof TLRPC.TL_messages_readEncryptedHistory
-                || object instanceof TLRPC.TL_messages_readMessageContents)) {
+        if (isDontReadEnabled() && (simpleName.contains("readHistory")
+                || simpleName.contains("readEncryptedHistory")
+                || simpleName.contains("readMessageContents"))) {
             return SystemClock.elapsedRealtime() > allowReadUntilMs;
         }
 
@@ -358,7 +363,6 @@ public final class DarknessScrollPhysics {
             public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
                 if (!DarknessConfig.isSmoothScrollEnabled() || dy == 0) return;
 
-                // Мягкое инерционное сглаживание скорости
                 smoothedDy = smoothedDy * 0.72f + dy * 0.28f;
                 float maxShift = AndroidUtilities.dp(10f);
                 float shift = Math.max(-maxShift, Math.min(maxShift, smoothedDy * 0.14f));
@@ -713,7 +717,6 @@ def rebrand_and_localize_resources():
             updated = re.sub(r'https?://t\.me/novagram[^\s"<]*', '', updated)
             updated = re.sub(r'(<string name="AppName(?:Beta)?">)[^<]+(</string>)', rf'\1{APP_NAME}\2', updated)
 
-            # Переводим все модовые строки (novagram_*.xml и строки с упоминанием Darknessgram) на русский
             if "novagram" in fn.lower() or folder == "values-ru":
                 def _loc_match(m):
                     prefix, inner, suffix = m.group(1), m.group(2), m.group(3)
@@ -741,16 +744,13 @@ def scrub_novagram_and_github_in_code():
                 text = f.read()
 
             orig = text
-            # Удаляем ссылки на GitHub NovaGram в коде и блокируем их открытие
             text = re.sub(r'https?://github\.com/confeden[^\s"\']*', '', text)
             text = re.sub(r'https?://t\.me/novagram[^\s"\']*', '', text)
-            # Заменяем NovaGram только внутри строковых литералов "...", не ломая имена классов/пакетов
             text = re.sub(
                 r'"([^"\n]*?)(?:NovaGram|Novagram|NOVAGRAM|Nova Gram|НоваГрам|Новаграм)([^"\n]*?)"',
                 rf'"\1{APP_NAME}\2"',
                 text,
             )
-            # Если в настройках есть клик по пустой ссылке (после удаления GitHub) — не открываем браузер
             text = re.sub(
                 r'Browser\.openUrl\(([^,]+),\s*""\s*\);',
                 r'/* github link removed */',
@@ -963,25 +963,24 @@ def inject_features():
     settings_path = rel("TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java")
     replace_in_file(
         settings_path,
-        r'(else\s+if\s*\(\s*position\s*==\s*notificationRow\s*\)\s*\{\s*presentFragment\(new\s+NotificationsSettingsActivity\(\)\);\s*\})',
+        r'(else\s+if\s*\(\s*position\s*==\s*privacyRow\s*\)\s*\{\s*presentFragment\(new\s+PrivacySettingsActivity\(\)\);\s*\})',
         r'\1 else if (position == darknessSettingsRow) { presentFragment(new org.telegram.ui.DarknessSettingsActivity()); }',
     )
     replace_in_file(
         settings_path,
-        r'(private\s+int\s+notificationRow;)',
+        r'(private\s+int\s+privacyRow;)',
         r'\1\n    private int darknessSettingsRow = -1;',
     )
     replace_in_file(
         settings_path,
-        r'(notificationRow\s*=\s*rowCount\+\+;)',
+        r'(privacyRow\s*=\s*rowCount\+\+;)',
         r'darknessSettingsRow = rowCount++;\n        \1',
     )
     replace_in_file(
         settings_path,
-        r'(if\s*\(\s*position\s*==\s*notificationRow\s*\)\s*\{)',
+        r'(if\s*\(\s*position\s*==\s*privacyRow\s*\)\s*\{)',
         r'if (position == darknessSettingsRow) { textCell.setTextAndIcon("Настройки Darknessgram", R.drawable.msg_settings, true); } else \1',
     )
-    # Очищаем нижнюю строку версии/ссылки в SettingsActivity, если она ведёт на GitHub NovaGram
     replace_in_file(
         settings_path,
         r'("Darknessgram for Android[^"]*")',
