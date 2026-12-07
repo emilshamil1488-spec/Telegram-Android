@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else "."
@@ -100,7 +102,6 @@ def patch_build_vars():
     if app_hash:
         replace_in_file(bv, r'public static String APP_HASH\s*=\s*"[^"]*";', f'public static String APP_HASH = "{app_hash}";')
 
-    # Ключи для валидатора NovaGram (NOVA_TELEGRAM_API_ID / HASH)
     lp = rel("local.properties")
     prefixes = (
         "NOVA_TELEGRAM_API_ID=",
@@ -124,6 +125,43 @@ def patch_build_vars():
         with open(lp, "w", encoding="utf-8") as f:
             f.writelines(lines)
         print(f"[ok] updated: {lp}")
+
+
+def setup_signing():
+    ks_path = os.path.abspath(rel("darknessgram.jks")).replace("\\", "/")
+    if os.path.exists(ks_path):
+        os.remove(ks_path)
+
+    subprocess.run([
+        "keytool", "-genkeypair", "-v",
+        "-keystore", ks_path,
+        "-storetype", "JKS",
+        "-keyalg", "RSA",
+        "-keysize", "2048",
+        "-validity", "10000",
+        "-alias", "darkness",
+        "-storepass", "android",
+        "-keypass", "android",
+        "-dname", "CN=Darknessgram, OU=Dev, O=Darknessgram, L=City, S=State, C=US",
+    ], check=True)
+    print(f"[ok] generated keystore: {ks_path}")
+
+    # Дублируем ключ по пути, который по умолчанию ищет NovaGram
+    nova_ks = os.path.abspath(rel("../../keys/brent-novagram-release.jks"))
+    os.makedirs(os.path.dirname(nova_ks), exist_ok=True)
+    shutil.copyfile(ks_path, nova_ks)
+
+    for gf in [
+        rel("TMessagesProj/build.gradle"),
+        rel("TMessagesProj_App/build.gradle"),
+        rel("TMessagesProj_AppStandalone/build.gradle"),
+    ]:
+        if not os.path.exists(gf):
+            continue
+        replace_in_file(gf, r'(?m)^(\s*storeFile\s*=?\s*).+$', rf'\1file("{ks_path}")')
+        replace_in_file(gf, r'(?m)^(\s*storePassword\s*=?\s*).+$', r'\1"android"')
+        replace_in_file(gf, r'(?m)^(\s*keyAlias\s*=?\s*).+$', r'\1"darkness"')
+        replace_in_file(gf, r'(?m)^(\s*keyPassword\s*=?\s*).+$', r'\1"android"')
 
 
 def patch_package_id():
@@ -198,6 +236,7 @@ def inject_ios_glass():
 if __name__ == "__main__":
     rebrand_resources()
     patch_build_vars()
+    setup_signing()
     patch_package_id()
     inject_ios_glass()
     print("Darknessgram (NovaGram base + iOS Glass) patch complete.")
