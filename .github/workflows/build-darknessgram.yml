@@ -1,0 +1,42 @@
+name: Build Darknessgram (NovaGram + iOS Glass)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout your repo (scripts)
+        uses: actions/checkout@v4
+
+      - name: Clone NovaGram with Android submodule
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/confeden/Novagram.git novagram-src
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Apply Darknessgram & iOS Glass patch
+        env:
+          TG_APP_ID: ${{ secrets.TG_APP_ID }}
+          TG_APP_HASH: ${{ secrets.TG_APP_HASH }}
+        run: python3 apply_darknessgram.py novagram-src/android/novagram-android
+
+      - name: Build Darknessgram APK
+        working-directory: novagram-src/android/novagram-android
+        run: |
+          chmod +x gradlew
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatDebug --no-daemon --stacktrace || ./gradlew :TMessagesProj_App:assembleAfatDebug --no-daemon --stacktrace
+
+      - name: Upload Darknessgram APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Darknessgram-APK
+          path: "novagram-src/android/novagram-android/**/build/outputs/apk/**/*.apk"
