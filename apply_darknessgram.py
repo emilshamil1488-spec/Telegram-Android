@@ -77,6 +77,8 @@ def rebrand_resources():
     if not os.path.isdir(res_dir):
         return
     for dirpath, _, filenames in os.walk(res_dir):
+        if not os.path.basename(dirpath).startswith("values"):
+            continue
         for fn in filenames:
             if not fn.endswith(".xml"):
                 continue
@@ -98,13 +100,23 @@ def patch_build_vars():
     if app_hash:
         replace_in_file(bv, r'public static String APP_HASH\s*=\s*"[^"]*";', f'public static String APP_HASH = "{app_hash}";')
 
-    # Если NovaGram читает ключи из local.properties
+    # Ключи для валидатора NovaGram (NOVA_TELEGRAM_API_ID / HASH)
     lp = rel("local.properties")
+    prefixes = (
+        "NOVA_TELEGRAM_API_ID=",
+        "NOVA_TELEGRAM_API_HASH=",
+        "APP_ID=",
+        "APP_HASH=",
+        "TELEGRAM_APP_ID=",
+        "TELEGRAM_APP_HASH=",
+    )
     lines = []
     if os.path.exists(lp):
         with open(lp, "r", encoding="utf-8") as f:
-            lines = [l for l in f.readlines() if not l.startswith(("APP_ID=", "APP_HASH=", "TELEGRAM_APP_ID=", "TELEGRAM_APP_HASH="))]
+            lines = [l for l in f.readlines() if not l.startswith(prefixes)]
     if app_id and app_hash:
+        lines.append(f"NOVA_TELEGRAM_API_ID={app_id}\n")
+        lines.append(f"NOVA_TELEGRAM_API_HASH={app_hash}\n")
         lines.append(f"APP_ID={app_id}\n")
         lines.append(f"APP_HASH={app_hash}\n")
         lines.append(f"TELEGRAM_APP_ID={app_id}\n")
@@ -122,11 +134,10 @@ def patch_package_id():
     ]:
         replace_in_file(
             gf,
-            r'applicationId\s+"[^"]+"',
+            r'applicationId\s+["\'][^"\']+["\']',
             f'applicationId "{PACKAGE_NAME}"',
         )
 
-    # Заглушка google-services.json на случай, если Gradle её потребует
     dummy_gs = {
         "project_info": {
             "project_number": "100000000000",
@@ -157,7 +168,6 @@ def inject_ios_glass():
         f.write(DARKNESS_GLASS_JAVA)
     print(f"[ok] created: {glass_path}")
 
-    # 1. Матовые всплывающие меню (iOS Glass)
     popup_path = rel("TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBarPopupWindow.java")
     replace_in_file(
         popup_path,
@@ -165,7 +175,6 @@ def inject_ios_glass():
         r'\1\n        if (getContentView() != null) { org.telegram.ui.DarknessGlass.applySurface(getContentView(), 18f, false); }',
     )
 
-    # 2. Стеклянное поле ввода в чатах
     enter_path = rel("TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java")
     replace_in_file(
         enter_path,
@@ -173,7 +182,6 @@ def inject_ios_glass():
         r'\1\n        org.telegram.ui.DarknessGlass.applySurface(this, 22f, false);',
     )
 
-    # 3. Монохромные тёмные поверхности без неона
     theme_path = rel("TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java")
     replace_in_file(
         theme_path,
