@@ -1,13 +1,14 @@
 import json
 import os
 import re
+import sys
 
+ROOT = sys.argv[1] if len(sys.argv) > 1 else "."
 APP_NAME = "Darknessgram"
 PACKAGE_NAME = "org.darknessgram.messenger"
 
 DARKNESS_GLASS_JAVA = """package org.telegram.ui;
 
-import android.graphics.Color;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
@@ -19,6 +20,7 @@ import org.telegram.ui.ActionBar.Theme;
 
 public final class DarknessGlass {
 
+    // Матовое графитовое и светлое стекло iOS без неона
     public static final int DARK_GLASS_BG = 0xB8141416;
     public static final int DARK_GLASS_STROKE = 0x24FFFFFF;
     public static final int LIGHT_GLASS_BG = 0xCCF2F2F7;
@@ -53,11 +55,15 @@ public final class DarknessGlass {
 """
 
 
+def rel(path):
+    return os.path.join(ROOT, path)
+
+
 def replace_in_file(path, pattern, repl):
     if not os.path.exists(path):
         print(f"[skip] not found: {path}")
         return
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8", errors="ignore") as f:
         text = f.read()
     new_text = re.sub(pattern, repl, text)
     if new_text != text:
@@ -66,17 +72,18 @@ def replace_in_file(path, pattern, repl):
         print(f"[ok] patched: {path}")
 
 
-def patch_strings():
-    res_dir = "TMessagesProj/src/main/res"
+def rebrand_resources():
+    res_dir = rel("TMessagesProj/src/main/res")
     if not os.path.isdir(res_dir):
         return
-    for entry in os.listdir(res_dir):
-        if not entry.startswith("values"):
-            continue
-        strings_xml = os.path.join(res_dir, entry, "strings.xml")
-        if os.path.exists(strings_xml):
+    for dirpath, _, filenames in os.walk(res_dir):
+        for fn in filenames:
+            if not fn.endswith(".xml"):
+                continue
+            p = os.path.join(dirpath, fn)
+            replace_in_file(p, r'NovaGram|Novagram|NOVAGRAM', APP_NAME)
             replace_in_file(
-                strings_xml,
+                p,
                 r'(<string name="AppName(?:Beta)?">)[^<]+(</string>)',
                 rf'\1{APP_NAME}\2',
             )
@@ -85,35 +92,41 @@ def patch_strings():
 def patch_build_vars():
     app_id = os.environ.get("TG_APP_ID", "").strip()
     app_hash = os.environ.get("TG_APP_HASH", "").strip()
-    bv_path = "TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
+    bv = rel("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java")
     if app_id:
-        replace_in_file(
-            bv_path,
-            r'public static int APP_ID\s*=\s*\d+;',
-            f'public static int APP_ID = {app_id};',
-        )
+        replace_in_file(bv, r'public static int APP_ID\s*=\s*\d+;', f'public static int APP_ID = {app_id};')
     if app_hash:
-        replace_in_file(
-            bv_path,
-            r'public static String APP_HASH\s*=\s*"[^"]*";',
-            f'public static String APP_HASH = "{app_hash}";',
-        )
+        replace_in_file(bv, r'public static String APP_HASH\s*=\s*"[^"]*";', f'public static String APP_HASH = "{app_hash}";')
+
+    # Если NovaGram читает ключи из local.properties
+    lp = rel("local.properties")
+    lines = []
+    if os.path.exists(lp):
+        with open(lp, "r", encoding="utf-8") as f:
+            lines = [l for l in f.readlines() if not l.startswith(("APP_ID=", "APP_HASH=", "TELEGRAM_APP_ID=", "TELEGRAM_APP_HASH="))]
+    if app_id and app_hash:
+        lines.append(f"APP_ID={app_id}\n")
+        lines.append(f"APP_HASH={app_hash}\n")
+        lines.append(f"TELEGRAM_APP_ID={app_id}\n")
+        lines.append(f"TELEGRAM_APP_HASH={app_hash}\n")
+        with open(lp, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        print(f"[ok] updated: {lp}")
 
 
-def patch_package_and_firebase():
-    gradle_files = [
-        "TMessagesProj/build.gradle",
-        "TMessagesProj_App/build.gradle",
-        "TMessagesProj_AppStandalone/build.gradle",
-    ]
-    for gf in gradle_files:
+def patch_package_id():
+    for gf in [
+        rel("TMessagesProj/build.gradle"),
+        rel("TMessagesProj_App/build.gradle"),
+        rel("TMessagesProj_AppStandalone/build.gradle"),
+    ]:
         replace_in_file(
             gf,
-            r'applicationId\s+"org\.telegram\.messenger(?:\.web|\.beta)?"',
+            r'applicationId\s+"[^"]+"',
             f'applicationId "{PACKAGE_NAME}"',
         )
 
-    # Заглушка google-services.json, чтобы сборка не падала на Firebase
+    # Заглушка google-services.json на случай, если Gradle её потребует
     dummy_gs = {
         "project_info": {
             "project_number": "100000000000",
@@ -127,54 +140,56 @@ def patch_package_and_firebase():
                     "android_client_info": {"package_name": PACKAGE_NAME},
                 },
                 "api_key": [{"current_key": "AIzaSyDarknessgramPlaceholderKey000000"}],
-            },
-            {
-                "client_info": {
-                    "mobilesdk_app_id": "1:100000000000:android:0000000000000001",
-                    "android_client_info": {"package_name": f"{PACKAGE_NAME}.beta"},
-                },
-                "api_key": [{"current_key": "AIzaSyDarknessgramPlaceholderKey000000"}],
-            },
+            }
         ],
         "configuration_version": "1",
     }
-    for target in [
-        "TMessagesProj/google-services.json",
-        "TMessagesProj_App/google-services.json",
-    ]:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target, "w", encoding="utf-8") as f:
-            json.dump(dummy_gs, f, indent=2)
-        print(f"[ok] wrote: {target}")
+    for target in [rel("TMessagesProj/google-services.json"), rel("TMessagesProj_App/google-services.json")]:
+        if os.path.isdir(os.path.dirname(target)):
+            with open(target, "w", encoding="utf-8") as f:
+                json.dump(dummy_gs, f, indent=2)
 
 
-def inject_glass_ui():
-    glass_path = "TMessagesProj/src/main/java/org/telegram/ui/DarknessGlass.java"
+def inject_ios_glass():
+    glass_path = rel("TMessagesProj/src/main/java/org/telegram/ui/DarknessGlass.java")
     os.makedirs(os.path.dirname(glass_path), exist_ok=True)
     with open(glass_path, "w", encoding="utf-8") as f:
         f.write(DARKNESS_GLASS_JAVA)
     print(f"[ok] created: {glass_path}")
 
-    # Скруглённые матовые всплывающие окна в стиле iOS
-    popup_path = "TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBarPopupWindow.java"
+    # 1. Матовые всплывающие меню (iOS Glass)
+    popup_path = rel("TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBarPopupWindow.java")
     replace_in_file(
         popup_path,
         r'(setBackgroundDrawable\(backgroundDrawable\);)',
         r'\1\n        if (getContentView() != null) { org.telegram.ui.DarknessGlass.applySurface(getContentView(), 18f, false); }',
     )
 
-    # Приглушённые монохромные акценты в ночной теме (без неона)
-    theme_path = "TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java"
+    # 2. Стеклянное поле ввода в чатах
+    enter_path = rel("TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java")
+    replace_in_file(
+        enter_path,
+        r'(messageEditText\s*=\s*new\s+EditField\([^;]+;)',
+        r'\1\n        org.telegram.ui.DarknessGlass.applySurface(this, 22f, false);',
+    )
+
+    # 3. Монохромные тёмные поверхности без неона
+    theme_path = rel("TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java")
     replace_in_file(
         theme_path,
         r'(defaultColors\.put\(key_actionBarDefault,\s*)0x[0-9A-Fa-f]+(\);)',
         r'\g<1>0xB8141416\2',
     )
+    replace_in_file(
+        theme_path,
+        r'(defaultColors\.put\(key_chat_messagePanelBackground,\s*)0x[0-9A-Fa-f]+(\);)',
+        r'\g<1>0xB8141416\2',
+    )
 
 
 if __name__ == "__main__":
-    patch_strings()
+    rebrand_resources()
     patch_build_vars()
-    patch_package_and_firebase()
-    inject_glass_ui()
-    print("Darknessgram patch applied.")
+    patch_package_id()
+    inject_ios_glass()
+    print("Darknessgram (NovaGram base + iOS Glass) patch complete.")
